@@ -1,0 +1,10 @@
+package com.freight.rating_engine.repository;
+
+import com.freight.rating_engine.entity.User;
+import org.springframework.data.jpa.repository.JpaRepository;
+import java.util.Optional;
+
+public interface UserRepository extends JpaRepository<User, Long> {
+    Optional<User> findByUsername(String username);
+    boolean existsByUsername(String username);
+}
