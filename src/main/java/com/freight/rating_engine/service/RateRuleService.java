@@ -1,16 +1,26 @@
 package com.freight.rating_engine.service;
 
+import com.freight.rating_engine.dto.cache.CachedRateRule;
 import com.freight.rating_engine.dto.request.CreateRateRuleRequest;
 import com.freight.rating_engine.dto.response.RateRuleResponse;
 import com.freight.rating_engine.entity.Carrier;
 import com.freight.rating_engine.entity.RateRule;
+import com.freight.rating_engine.enums.TransportMode; // <-- replace if your enum has a different name
 import com.freight.rating_engine.exception.InvalidRequestException;
 import com.freight.rating_engine.exception.ResourceNotFoundException;
 import com.freight.rating_engine.repository.CarrierRepository;
 import com.freight.rating_engine.repository.RateRuleRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -19,7 +29,33 @@ public class RateRuleService {
     private final RateRuleRepository rateRuleRepository;
     private final CarrierRepository carrierRepository;
 
+    @Transactional(readOnly = true)
+    @Cacheable(
+            value = "rateRules",
+            key = "#origin + ':' + #destination + ':' + #mode + ':' + #weight.stripTrailingZeros().toPlainString() + ':' + #shipmentDate",
+            unless = "#result.isEmpty()"
+    )
+    public List<CachedRateRule> getMatchingActiveRules(
+            String origin,
+            String destination,
+            TransportMode mode,
+            BigDecimal weight,
+            LocalDate shipmentDate
+    ) {
+        return rateRuleRepository.findMatchingActiveRules(origin, destination, mode, weight, shipmentDate)
+                .stream()
+                .map(rule -> CachedRateRule.builder()
+                        .carrierId(rule.getCarrier().getId())
+                        .carrierName(rule.getCarrier().getName())
+                        .carrierCode(rule.getCarrier().getCode())
+                        .baseRate(rule.getBaseRate())
+                        .fuelSurchargePct(rule.getFuelSurchargePct())
+                        .build())
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
     @Transactional
+    @CacheEvict(value = "rateRules", allEntries = true)
     public RateRuleResponse createRateRule(CreateRateRuleRequest request) {
         if (request.maxWeight().compareTo(request.minWeight()) < 0) {
             throw new InvalidRequestException("maxWeight must be greater than or equal to minWeight");

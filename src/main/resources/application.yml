@@ -1,6 +1,24 @@
 spring:
   application:
     name: rating-engine
+  cache:
+    type: redis
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+  kafka:
+      bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+      producer:
+        key-serializer: org.apache.kafka.common.serialization.StringSerializer
+        value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      consumer:
+        group-id: rating-engine-audit-group
+        auto-offset-reset: earliest
+        key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+        value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        properties:
+          spring.json.trusted.packages: "com.freight.rating_engine.dto.event"
 
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/freight_rating}
@@ -24,6 +42,11 @@ server:
   port: 8081
 
 app:
-    jwt:
-      secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
-      expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+  jwt:
+    secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+  kafka:
+    topics:
+      quote-calculated: quote-calculated-events
+
+

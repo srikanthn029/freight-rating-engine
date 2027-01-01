@@ -1,15 +1,17 @@
 package com.freight.rating_engine.service;
 
+import com.freight.rating_engine.dto.cache.CachedRateRule;
+import com.freight.rating_engine.dto.event.QuoteCalculatedEvent;
 import com.freight.rating_engine.dto.request.QuoteCalculateRequest;
 import com.freight.rating_engine.dto.response.CarrierQuoteOption;
 import com.freight.rating_engine.dto.response.QuoteCalculateResponse;
 import com.freight.rating_engine.dto.response.QuoteHistoryResponse;
 import com.freight.rating_engine.entity.Carrier;
 import com.freight.rating_engine.entity.QuoteHistory;
-import com.freight.rating_engine.entity.RateRule;
 import com.freight.rating_engine.exception.ResourceNotFoundException;
+import com.freight.rating_engine.kafka.QuoteEventProducer;
+import com.freight.rating_engine.repository.CarrierRepository;
 import com.freight.rating_engine.repository.QuoteHistoryRepository;
-import com.freight.rating_engine.repository.RateRuleRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -28,7 +30,9 @@ public class QuoteService {
 
     private static final BigDecimal HUNDRED = new BigDecimal("100");
 
-    private final RateRuleRepository rateRuleRepository;
+    private final RateRuleService rateRuleService;
+    private final CarrierRepository carrierRepository;
+    private final QuoteEventProducer quoteEventProducer;
     private final QuoteHistoryRepository quoteHistoryRepository;
 
     @Transactional
@@ -37,7 +41,7 @@ public class QuoteService {
         String destination = request.destination().trim().toUpperCase();
         LocalDate shipmentDate = request.shipmentDate() != null ? request.shipmentDate() : LocalDate.now();
 
-        List<RateRule> matchingRules = rateRuleRepository.findMatchingActiveRules(
+        List<CachedRateRule> matchingRules = rateRuleService.getMatchingActiveRules(
                 origin, destination, request.mode(), request.weight(), shipmentDate
         );
 
@@ -55,11 +59,8 @@ public class QuoteService {
 
         CarrierQuoteOption bestOption = options.getFirst();
 
-        Carrier selectedCarrier = matchingRules.stream()
-                .map(RateRule::getCarrier)
-                .filter(c -> c.getId().equals(bestOption.carrierId()))
-                .findFirst()
-                .orElseThrow();
+        // Returns a lightweight JPA proxy using just the ID (no extra SELECT query)
+        Carrier selectedCarrier = carrierRepository.getReferenceById(bestOption.carrierId());
 
         QuoteHistory history = QuoteHistory.builder()
                 .origin(origin)
@@ -70,6 +71,16 @@ public class QuoteService {
                 .build();
 
         QuoteHistory saved = quoteHistoryRepository.save(history);
+        quoteEventProducer.publishQuoteCalculated(new QuoteCalculatedEvent(
+                saved.getId(),
+                saved.getOrigin(),
+                saved.getDestination(),
+                request.mode().name(),
+                saved.getWeight(),
+                bestOption.carrierCode(),
+                saved.getTotalCost(),
+                saved.getCalculatedAt()
+        ));
 
         return new QuoteCalculateResponse(
                 saved.getId(),
@@ -99,7 +110,7 @@ public class QuoteService {
                 ));
     }
 
-    private CarrierQuoteOption toQuoteOption(RateRule rule) {
+    private CarrierQuoteOption toQuoteOption(CachedRateRule rule) {
         BigDecimal baseRate = rule.getBaseRate().setScale(2, RoundingMode.HALF_UP);
         BigDecimal fuelAmount = baseRate
                 .multiply(rule.getFuelSurchargePct())
@@ -107,9 +118,9 @@ public class QuoteService {
         BigDecimal totalCost = baseRate.add(fuelAmount).setScale(2, RoundingMode.HALF_UP);
 
         return new CarrierQuoteOption(
-                rule.getCarrier().getId(),
-                rule.getCarrier().getName(),
-                rule.getCarrier().getCode(),
+                rule.getCarrierId(),
+                rule.getCarrierName(),
+                rule.getCarrierCode(),
                 baseRate,
                 rule.getFuelSurchargePct(),
                 fuelAmount,
